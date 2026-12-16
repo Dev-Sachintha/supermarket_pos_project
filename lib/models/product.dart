@@ -1,9 +1,11 @@
+
 class Product {
   const Product({
     required this.id,
     required this.barcode,
     required this.name,
     required this.category,
+    this.categoryId,
     required this.unitPrice,
     this.unit = 'each',
     this.isWeighted = false,
@@ -15,6 +17,7 @@ class Product {
   final String barcode;
   final String name;
   final String category;
+  final String? categoryId;
   final double unitPrice;
   final String unit;
   final bool isWeighted;
@@ -26,6 +29,7 @@ class Product {
         'barcode': barcode,
         'name': name,
         'category': category,
+        'category_id': categoryId,
         'unit_price': unitPrice,
         'unit': unit,
         'is_weighted': isWeighted ? 1 : 0,
@@ -38,6 +42,7 @@ class Product {
         barcode: (map['barcode'] as String?) ?? '',
         name: map['name'] as String,
         category: map['category'] as String,
+        categoryId: map['category_id'] as String?,
         unitPrice: (map['unit_price'] as num).toDouble(),
         unit: (map['unit'] as String?) ?? 'each',
         isWeighted: (map['is_weighted'] as int? ?? 0) == 1,
