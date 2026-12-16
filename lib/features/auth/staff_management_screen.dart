@@ -13,15 +13,14 @@ class StaffManagementScreen extends StatefulWidget {
   final StaffProfile profile;
 
   @override
-  State<StaffManagementScreen> createState() =>
-      _StaffManagementScreenState();
+  State<StaffManagementScreen> createState() => _StaffManagementScreenState();
 }
 
-class _StaffManagementScreenState
-    extends State<StaffManagementScreen> {
+class _StaffManagementScreenState extends State<StaffManagementScreen> {
   final _formKey = GlobalKey<FormState>();
 
   final _nameController = TextEditingController();
+  final _usernameController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
 
@@ -29,6 +28,7 @@ class _StaffManagementScreenState
   final SupabaseClient _client = Supabase.instance.client;
 
   List<Map<String, dynamic>> _cashiers = [];
+  final Set<String> _updatingCashierIds = {};
 
   bool _loading = true;
   bool _creating = false;
@@ -49,6 +49,7 @@ class _StaffManagementScreenState
   @override
   void dispose() {
     _nameController.dispose();
+    _usernameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -65,7 +66,10 @@ class _StaffManagementScreenState
     try {
       final result = await _client
           .from('profiles')
-          .select('id, full_name, display_name, role, created_at')
+          .select(
+            'id, full_name, display_name, username, role, '
+            'approval_status, created_at',
+          )
           .eq('role', 'cashier')
           .order('created_at', ascending: false);
 
@@ -93,6 +97,7 @@ class _StaffManagementScreenState
     try {
       await _staffService.createCashier(
         fullName: _nameController.text.trim(),
+        username: _usernameController.text.trim(),
         email: _emailController.text.trim(),
         password: _passwordController.text,
       );
@@ -100,12 +105,15 @@ class _StaffManagementScreenState
       if (!mounted) return;
 
       _nameController.clear();
+      _usernameController.clear();
       _emailController.clear();
       _passwordController.clear();
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Cashier account created successfully.'),
+          content: Text(
+            'Cashier account created. Waiting for approval.',
+          ),
           backgroundColor: Colors.green,
         ),
       );
@@ -127,14 +135,94 @@ class _StaffManagementScreenState
     }
   }
 
+  Future<void> _updateApproval(
+    String cashierId,
+    String newStatus,
+  ) async {
+    if (_updatingCashierIds.contains(cashierId)) return;
+
+    setState(() => _updatingCashierIds.add(cashierId));
+
+    try {
+      final result = await _client
+          .from('profiles')
+          .update({'approval_status': newStatus})
+          .eq('id', cashierId)
+          .eq('role', 'cashier')
+          .select('id');
+
+      if (result.isEmpty) {
+        throw Exception(
+          'No account was updated. Check Admin permissions and RLS policies.',
+        );
+      }
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            newStatus == 'approved'
+                ? 'Cashier account approved successfully.'
+                : 'Cashier account rejected.',
+          ),
+          backgroundColor:
+              newStatus == 'approved' ? Colors.green : Colors.orange,
+        ),
+      );
+
+      await _loadCashiers();
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Approval update failed: $error'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _updatingCashierIds.remove(cashierId));
+      }
+    }
+  }
+
+  Future<void> _confirmReject(String cashierId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Reject Cashier Account?'),
+        content: const Text(
+          'Are you sure you want to reject this cashier account?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Colors.red,
+            ),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Reject'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      await _updateApproval(cashierId, 'rejected');
+    }
+  }
+
   String _getName(Map<String, dynamic> cashier) {
-    final displayName =
-        (cashier['display_name'] as String?)?.trim() ?? '';
+    final displayName = (cashier['display_name'] as String?)?.trim() ?? '';
 
     if (displayName.isNotEmpty) return displayName;
 
-    final fullName =
-        (cashier['full_name'] as String?)?.trim() ?? '';
+    final fullName = (cashier['full_name'] as String?)?.trim() ?? '';
 
     return fullName.isNotEmpty ? fullName : 'Cashier';
   }
@@ -143,7 +231,6 @@ class _StaffManagementScreenState
     if (value == null) return 'Unknown';
 
     final date = DateTime.tryParse(value.toString());
-
     if (date == null) return 'Unknown';
 
     final localDate = date.toLocal();
@@ -151,6 +238,118 @@ class _StaffManagementScreenState
     return '${localDate.year}-'
         '${localDate.month.toString().padLeft(2, '0')}-'
         '${localDate.day.toString().padLeft(2, '0')}';
+  }
+
+  Widget _statusBadge(String status) {
+    Color color;
+    String label;
+
+    switch (status.toLowerCase()) {
+      case 'approved':
+        color = Colors.green;
+        label = 'APPROVED';
+        break;
+      case 'rejected':
+        color = Colors.red;
+        label = 'REJECTED';
+        break;
+      default:
+        color = Colors.orange;
+        label = 'PENDING';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: 10,
+        vertical: 5,
+      ),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontWeight: FontWeight.bold,
+          fontSize: 11,
+        ),
+      ),
+    );
+  }
+
+  Widget _cashierCard(Map<String, dynamic> cashier) {
+    final id = cashier['id'].toString();
+    final status = (cashier['approval_status'] ?? 'pending').toString();
+
+    final username = (cashier['username'] ?? 'Not assigned').toString();
+
+    final isUpdating = _updatingCashierIds.contains(id);
+    final isPending = status.toLowerCase() == 'pending';
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const CircleAvatar(
+                child: Icon(Icons.person),
+              ),
+              title: Text(
+                _getName(cashier),
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              subtitle: Text(
+                'Username: $username\n'
+                'Role: Cashier\n'
+                'Created: ${_formatDate(cashier['created_at'])}',
+              ),
+              isThreeLine: true,
+              trailing: _statusBadge(status),
+            ),
+            if (isUpdating)
+              const Padding(
+                padding: EdgeInsets.all(12),
+                child: Center(
+                  child: CircularProgressIndicator(),
+                ),
+              )
+            else if (isPending)
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: () => _updateApproval(id, 'approved'),
+                      icon: const Icon(Icons.check),
+                      label: const Text('Approve'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.green,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => _confirmReject(id),
+                      icon: const Icon(Icons.close),
+                      label: const Text('Reject'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.red,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -179,7 +378,6 @@ class _StaffManagementScreenState
             style: TextStyle(color: Colors.grey),
           ),
           const SizedBox(height: 20),
-
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -196,7 +394,6 @@ class _StaffManagementScreenState
                       ),
                     ),
                     const SizedBox(height: 16),
-
                     TextFormField(
                       controller: _nameController,
                       textCapitalization: TextCapitalization.words,
@@ -213,7 +410,33 @@ class _StaffManagementScreenState
                       },
                     ),
                     const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _usernameController,
+                      autocorrect: false,
+                      decoration: const InputDecoration(
+                        labelText: 'Username',
+                        prefixIcon: Icon(Icons.account_circle_outlined),
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (value) {
+                        final username = value?.trim() ?? '';
 
+                        if (username.isEmpty) {
+                          return 'Enter username.';
+                        }
+
+                        if (username.length < 3) {
+                          return 'Username must contain at least 3 characters.';
+                        }
+
+                        if (!RegExp(r'^[a-zA-Z0-9_.]+$').hasMatch(username)) {
+                          return 'Use letters, numbers, dots and underscores.';
+                        }
+
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 12),
                     TextFormField(
                       controller: _emailController,
                       keyboardType: TextInputType.emailAddress,
@@ -229,9 +452,8 @@ class _StaffManagementScreenState
                           return 'Enter email address.';
                         }
 
-                        if (!RegExp(
-                          r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
-                        ).hasMatch(email)) {
+                        if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$')
+                            .hasMatch(email)) {
                           return 'Enter a valid email address.';
                         }
 
@@ -239,7 +461,6 @@ class _StaffManagementScreenState
                       },
                     ),
                     const SizedBox(height: 12),
-
                     TextFormField(
                       controller: _passwordController,
                       obscureText: _obscurePassword,
@@ -268,7 +489,6 @@ class _StaffManagementScreenState
                       },
                     ),
                     const SizedBox(height: 16),
-
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
@@ -283,9 +503,7 @@ class _StaffManagementScreenState
                               )
                             : const Icon(Icons.person_add),
                         label: Text(
-                          _creating
-                              ? 'Creating Account...'
-                              : 'Create Cashier',
+                          _creating ? 'Creating Account...' : 'Create Cashier',
                         ),
                       ),
                     ),
@@ -294,9 +512,7 @@ class _StaffManagementScreenState
               ),
             ),
           ),
-
           const SizedBox(height: 24),
-
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -314,7 +530,6 @@ class _StaffManagementScreenState
               ),
             ],
           ),
-
           if (_loading)
             const Padding(
               padding: EdgeInsets.all(24),
@@ -353,25 +568,7 @@ class _StaffManagementScreenState
               ),
             )
           else
-            ..._cashiers.map((cashier) {
-              return Card(
-                child: ListTile(
-                  leading: const CircleAvatar(
-                    child: Icon(Icons.person),
-                  ),
-                  title: Text(_getName(cashier)),
-                  subtitle: Text(
-                    'Role: Cashier\n'
-                    'Created: ${_formatDate(cashier['created_at'])}',
-                  ),
-                  isThreeLine: true,
-                  trailing: const Icon(
-                    Icons.verified_user,
-                    color: Colors.green,
-                  ),
-                ),
-              );
-            }),
+            ..._cashiers.map(_cashierCard),
         ],
       ),
     );
